@@ -39,7 +39,8 @@ jobs:
           fi
           if ! git -C "$FINANCEX_DEPLOY_PATH" diff --quiet ||
              ! git -C "$FINANCEX_DEPLOY_PATH" diff --cached --quiet; then
-            echo "Deployment checkout has tracked changes; refusing to overwrite them." >&2
+            echo "Deployment checkout has tracked changes; refusing to overwrite them:" >&2
+            git -C "$FINANCEX_DEPLOY_PATH" status --short --untracked-files=no >&2
             exit 1
           fi
 
