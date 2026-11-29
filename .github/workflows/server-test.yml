@@ -7,153 +7,95 @@ on:
 
 jobs:
   deploy:
-    runs-on: [self-hosted]
+    runs-on: [self-hosted, linux]
     concurrency:
       group: financex-production
       cancel-in-progress: false
     env:
-      FINANCEX_DEPLOY_PATH: ${{ vars.FINANCEX_DEPLOY_PATH }}
+      FINANCEX_DEPLOY_PATH: ${{ vars.FINANCEX_DEPLOY_PATH || '/home/ubuntu/FinanceX' }}
 
     steps:
-      # This deliberately uses the existing checkout on the PC, not the runner's temporary workspace.
       - name: Sync deployment checkout
-        shell: powershell
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $deployPath = $env:FINANCEX_DEPLOY_PATH
-          if ([string]::IsNullOrWhiteSpace($deployPath)) {
-            $deployPath = 'C:\Users\Saksham Kumar\Desktop\VSC\FinanceX'
-          }
-          if (-not (Test-Path -LiteralPath $deployPath -PathType Container)) {
-            throw "Deployment checkout not found: $deployPath"
-          }
+          set -Eeuo pipefail
 
-          $requiredScripts = @('start-all.ps1', 'stop-all.ps1', 'status.ps1')
-          foreach ($scriptName in $requiredScripts) {
-            if (-not (Test-Path -LiteralPath (Join-Path $deployPath $scriptName) -PathType Leaf)) {
-              throw "Required deployment script not found: $(Join-Path $deployPath $scriptName)"
-            }
-          }
+          if [[ ! -d "$FINANCEX_DEPLOY_PATH/.git" ]]; then
+            echo "Deployment checkout not found: $FINANCEX_DEPLOY_PATH" >&2
+            exit 1
+          fi
 
-          function Invoke-DeploymentGit {
-            param([string[]]$GitArgs)
-            $previousErrorActionPreference = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try {
-              $safePath = $deployPath.Replace('\', '/')
-              $output = & git -c "safe.directory=$safePath" -C $deployPath @GitArgs 2>&1
-              $exitCode = $LASTEXITCODE
-            } finally {
-              $ErrorActionPreference = $previousErrorActionPreference
-            }
-            if ($exitCode -ne 0) {
-              $details = ($output | Out-String).Trim()
-              throw "git $($GitArgs -join ' ') failed (exit $exitCode): $details"
-            }
-            return $output
-          }
+          for script in build-services.sh start-all.sh stop-all.sh status.sh; do
+            if [[ ! -f "$FINANCEX_DEPLOY_PATH/$script" ]]; then
+              echo "Required deployment script not found: $FINANCEX_DEPLOY_PATH/$script" >&2
+              exit 1
+            fi
+          done
 
-          $branchOutput = Invoke-DeploymentGit -GitArgs @('branch', '--show-current')
-          $branch = ($branchOutput -join "`n").Trim()
-          if ($branch -ne 'main') { throw "Deployment checkout must be on main; found '$branch'." }
+          branch="$(git -C "$FINANCEX_DEPLOY_PATH" branch --show-current)"
+          if [[ "$branch" != "main" ]]; then
+            echo "Deployment checkout must be on main; found '$branch'." >&2
+            exit 1
+          fi
+          if ! git -C "$FINANCEX_DEPLOY_PATH" diff --quiet ||
+             ! git -C "$FINANCEX_DEPLOY_PATH" diff --cached --quiet; then
+            echo "Deployment checkout has tracked changes; refusing to overwrite them." >&2
+            exit 1
+          fi
 
-          Invoke-DeploymentGit -GitArgs @('diff', '--quiet') | Out-Null
-          Invoke-DeploymentGit -GitArgs @('diff', '--cached', '--quiet') | Out-Null
-
-          Invoke-DeploymentGit -GitArgs @('pull', '--ff-only', 'origin', 'main')
+          git -C "$FINANCEX_DEPLOY_PATH" pull --ff-only origin main
 
       - name: Build Spring services
-        shell: powershell
-        env:
-          GOOGLE_CLIENT_ID: ci-placeholder
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $deployPath = $env:FINANCEX_DEPLOY_PATH
-          if ([string]::IsNullOrWhiteSpace($deployPath)) {
-            $deployPath = 'C:\Users\Saksham Kumar\Desktop\VSC\FinanceX'
-          }
-          Set-Location -LiteralPath $deployPath
-          $services = @('user-service', 'expense-service', 'p2p-service', 'creditcard-service', 'financeX-core')
-          foreach ($service in $services) {
-            $wrapper = Join-Path $deployPath "$service\mvnw.cmd"
-            & $wrapper -f "$service\pom.xml" clean package
-            if ($LASTEXITCODE -ne 0) { throw "Build failed for $service (exit code $LASTEXITCODE)." }
-          }
+          set -Eeuo pipefail
+          cd "$FINANCEX_DEPLOY_PATH"
+          bash ./build-services.sh
 
       - name: Build frontend
-        shell: powershell
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $deployPath = $env:FINANCEX_DEPLOY_PATH
-          if ([string]::IsNullOrWhiteSpace($deployPath)) {
-            $deployPath = 'C:\Users\Saksham Kumar\Desktop\VSC\FinanceX'
-          }
-          $sourcePath = Join-Path $deployPath 'financeX-ui'
-          $frontendBuildRoot = Join-Path $env:RUNNER_TEMP "financeX-ui-ci-$([guid]::NewGuid().ToString('N'))"
-          $frontendBuildPath = Join-Path $frontendBuildRoot 'financeX-ui'
-          New-Item -ItemType Directory -Path $frontendBuildPath | Out-Null
+          set -Eeuo pipefail
+          frontend_build_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/financex-ui-ci.XXXXXX")"
+          trap 'rm -rf "$frontend_build_root"' EXIT
 
-          try {
-            & robocopy $sourcePath $frontendBuildPath /E /XD node_modules dist dev-dist /NFL /NDL /NJH /NJS /NC /NS /NP
-            if ($LASTEXITCODE -ge 8) { throw "Could not stage frontend source (robocopy exit code $LASTEXITCODE)." }
-            $global:LASTEXITCODE = 0
-
-            Set-Location -LiteralPath $frontendBuildPath
-            & npm.cmd ci
-            if ($LASTEXITCODE -ne 0) { throw "npm ci failed (exit code $LASTEXITCODE)." }
-            & .\node_modules\.bin\eslint.cmd src/components/LoginContent.jsx src/components/SignupContent.jsx
-            if ($LASTEXITCODE -ne 0) { throw "Changed-form lint failed (exit code $LASTEXITCODE)." }
-            $env:FINANCEX_ENV_DIR = $deployPath
-            & npm.cmd run build
-            if ($LASTEXITCODE -ne 0) { throw "Frontend build failed (exit code $LASTEXITCODE)." }
-
-            Set-Location -LiteralPath $deployPath
-            & robocopy (Join-Path $frontendBuildPath 'dist') (Join-Path $sourcePath 'dist') /MIR /NFL /NDL /NJH /NJS /NC /NS /NP
-            if ($LASTEXITCODE -ge 8) { throw "Could not publish frontend build (robocopy exit code $LASTEXITCODE)." }
-            $global:LASTEXITCODE = 0
-          }
-          finally {
-            Set-Location -LiteralPath $deployPath
-            Remove-Item -LiteralPath $frontendBuildRoot -Recurse -Force -ErrorAction SilentlyContinue
-          }
+          rsync -a \
+            --exclude=node_modules \
+            --exclude=dist \
+            --exclude=dev-dist \
+            "$FINANCEX_DEPLOY_PATH/financeX-ui/" "$frontend_build_root/"
+          cd "$frontend_build_root"
+          npm ci
+          ./node_modules/.bin/eslint src/components/LoginContent.jsx src/components/SignupContent.jsx
+          FINANCEX_ENV_DIR="$FINANCEX_DEPLOY_PATH" npm run build
+          rsync -a --delete "$frontend_build_root/dist/" "$FINANCEX_DEPLOY_PATH/financeX-ui/dist/"
 
       - name: Restart FinanceX
-        shell: powershell
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $deployPath = $env:FINANCEX_DEPLOY_PATH
-          if ([string]::IsNullOrWhiteSpace($deployPath)) {
-            $deployPath = 'C:\Users\Saksham Kumar\Desktop\VSC\FinanceX'
-          }
-          Set-Location -LiteralPath $deployPath
-          & .\stop-all.ps1
-          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "stop-all.ps1 failed (exit code $LASTEXITCODE)." }
-          & .\start-all.ps1
-          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "start-all.ps1 failed (exit code $LASTEXITCODE)." }
+          set -Eeuo pipefail
+          cd "$FINANCEX_DEPLOY_PATH"
+          bash ./stop-all.sh
+          bash ./start-all.sh
 
       - name: Check deployment health
-        shell: powershell
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $deployPath = $env:FINANCEX_DEPLOY_PATH
-          if ([string]::IsNullOrWhiteSpace($deployPath)) {
-            $deployPath = 'C:\Users\Saksham Kumar\Desktop\VSC\FinanceX'
-          }
-          Set-Location -LiteralPath $deployPath
-          & .\status.ps1
-          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "status.ps1 failed (exit code $LASTEXITCODE)." }
+          set -Eeuo pipefail
+          cd "$FINANCEX_DEPLOY_PATH"
+          bash ./status.sh
 
-          $healthUrl = 'http://127.0.0.1:8080/ping'
-          $healthy = $false
-          for ($attempt = 0; $attempt -lt 30; $attempt++) {
-            try {
-              $response = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 3
-              if ($response.StatusCode -eq 200) {
-                $healthy = $true
+          for endpoint in http://127.0.0.1:8080/ping http://127.0.0.1/; do
+            healthy=0
+            for attempt in $(seq 1 30); do
+              if curl --silent --show-error --fail --max-time 3 "$endpoint" --output /dev/null; then
+                healthy=1
                 break
-              }
-            } catch {
-            }
-            Start-Sleep -Seconds 2
-          }
-          if (-not $healthy) { throw "FinanceX gateway did not become healthy at $healthUrl." }
+              fi
+              sleep 2
+            done
+            if [[ "$healthy" -ne 1 ]]; then
+              echo "FinanceX did not become healthy at $endpoint." >&2
+              exit 1
+            fi
+          done
