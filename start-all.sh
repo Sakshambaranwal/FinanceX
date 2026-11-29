@@ -89,7 +89,7 @@ if [ -z "$CERTBOT_VERSION" ] || dpkg --compare-versions "$CERTBOT_VERSION" lt 5.
     fi
 fi
 
-if [ ! -s "$TLS_CERT" ] || [ ! -s "$TLS_KEY" ] || ! sudo openssl x509 -checkend 172800 -noout -in "$TLS_CERT" > /dev/null 2>&1; then
+if ! sudo test -s "$TLS_CERT" || ! sudo test -s "$TLS_KEY" || ! sudo openssl x509 -checkend 172800 -noout -in "$TLS_CERT" > /dev/null 2>&1; then
     echo "Requesting or renewing the short-lived Let's Encrypt certificate for $TLS_IP..."
     sudo tee /etc/nginx/sites-available/financex-acme > /dev/null <<'NGINX'
 server {
@@ -129,7 +129,7 @@ NGINX
         --ip-address "$TLS_IP"
 fi
 
-if [ ! -s "$TLS_CERT" ] || [ ! -s "$TLS_KEY" ]; then
+if ! sudo test -s "$TLS_CERT" || ! sudo test -s "$TLS_KEY"; then
     echo "Certbot completed without creating the expected certificate files in $TLS_CERT_DIR."
     exit 1
 fi
