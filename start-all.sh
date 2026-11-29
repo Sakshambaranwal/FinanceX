@@ -59,6 +59,10 @@ sudo ln -sfn /etc/nginx/sites-available/financex /etc/nginx/sites-enabled/financ
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t
 
+if command -v certbot > /dev/null 2>&1; then
+    sudo certbot renew --quiet --deploy-hook "sudo nginx -t && sudo systemctl reload nginx"
+fi
+
 # Helper function to start a service if not already running
 start_service() {
     local name=$1
