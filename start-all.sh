@@ -55,29 +55,130 @@ fi
 sudo install -d -m 755 /var/www/financex /etc/nginx/sites-available /etc/nginx/sites-enabled
 sudo rsync -a --delete "$DIR/financeX-ui/dist/" /var/www/financex/
 
-TLS_CERT_DIR="/etc/ssl/financex"
+TLS_IP="3.109.157.0"
+TLS_CERT_DIR="/etc/letsencrypt/live/$TLS_IP"
 TLS_CERT="$TLS_CERT_DIR/fullchain.pem"
 TLS_KEY="$TLS_CERT_DIR/privkey.pem"
-if [ ! -s "$TLS_CERT" ] || [ ! -s "$TLS_KEY" ] || ! sudo openssl x509 -checkend 0 -noout -in "$TLS_CERT" > /dev/null 2>&1; then
-    if ! command -v openssl > /dev/null 2>&1; then
-        echo "OpenSSL is required to generate the temporary HTTPS certificate."
+CERTBOT_BIN="$(command -v certbot || true)"
+if [ -x /snap/bin/certbot ]; then
+    CERTBOT_BIN="/snap/bin/certbot"
+fi
+
+CERTBOT_VERSION=""
+if [ -n "$CERTBOT_BIN" ]; then
+    CERTBOT_VERSION="$("$CERTBOT_BIN" --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+fi
+if [ -z "$CERTBOT_VERSION" ] || dpkg --compare-versions "$CERTBOT_VERSION" lt 5.4.0; then
+    if ! command -v snap > /dev/null 2>&1; then
+        echo "Certbot 5.4.0 or newer and snap are required for trusted IP certificates."
+        echo "Install snapd and run: sudo snap install --classic certbot"
         exit 1
     fi
 
-    echo "Generating a 90-day self-signed TLS certificate for 3.109.157.0."
-    echo "Browsers will show a trust warning until a domain-backed certificate is configured."
-    sudo install -d -m 755 "$TLS_CERT_DIR"
-    sudo openssl req -x509 -nodes -days 90 -newkey rsa:2048 \
-        -keyout "$TLS_KEY" \
-        -out "$TLS_CERT" \
-        -subj "/CN=3.109.157.0" \
-        -addext "subjectAltName=IP:3.109.157.0"
-    sudo chmod 600 "$TLS_KEY"
+    echo "Installing or upgrading Certbot to the IP-certificate-capable snap..."
+    if sudo snap list certbot > /dev/null 2>&1; then
+        sudo snap refresh certbot
+    else
+        sudo snap install --classic certbot
+    fi
+    CERTBOT_BIN="/snap/bin/certbot"
+    CERTBOT_VERSION="$("$CERTBOT_BIN" --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+    if [ -z "$CERTBOT_VERSION" ] || dpkg --compare-versions "$CERTBOT_VERSION" lt 5.4.0; then
+        echo "Certbot 5.4.0 or newer is required; found ${CERTBOT_VERSION:-unknown}."
+        exit 1
+    fi
+fi
+
+if [ ! -s "$TLS_CERT" ] || [ ! -s "$TLS_KEY" ] || ! sudo openssl x509 -checkend 172800 -noout -in "$TLS_CERT" > /dev/null 2>&1; then
+    echo "Requesting or renewing the short-lived Let's Encrypt certificate for $TLS_IP..."
+    sudo tee /etc/nginx/sites-available/financex-acme > /dev/null <<'NGINX'
+server {
+    listen 80;
+    listen [::]:80;
+    server_name 3.109.157.0;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/financex;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 404;
+    }
+}
+NGINX
+    sudo ln -sfn /etc/nginx/sites-available/financex-acme /etc/nginx/sites-enabled/financex
+    sudo rm -f /etc/nginx/sites-enabled/default
+    sudo nginx -t
+    if sudo systemctl is-active --quiet nginx; then
+        sudo systemctl reload nginx
+    else
+        sudo systemctl enable nginx
+        sudo systemctl start nginx
+    fi
+
+    sudo "$CERTBOT_BIN" certonly \
+        --non-interactive \
+        --agree-tos \
+        --register-unsafely-without-email \
+        --webroot \
+        --webroot-path /var/www/financex \
+        --preferred-profile shortlived \
+        --cert-name "$TLS_IP" \
+        --ip-address "$TLS_IP"
+fi
+
+if [ ! -s "$TLS_CERT" ] || [ ! -s "$TLS_KEY" ]; then
+    echo "Certbot completed without creating the expected certificate files in $TLS_CERT_DIR."
+    exit 1
 fi
 
 sudo install -m 644 "$DIR/financeX-ui/nginx.conf" /etc/nginx/sites-available/financex
 sudo ln -sfn /etc/nginx/sites-available/financex /etc/nginx/sites-enabled/financex
-sudo rm -f /etc/nginx/sites-enabled/default
+sudo rm -f /etc/nginx/sites-available/financex-acme
+sudo nginx -t
+
+NGINX_BIN="$(command -v nginx)"
+SYSTEMCTL_BIN="$(command -v systemctl)"
+RENEWAL_HOOK="/etc/letsencrypt/renewal-hooks/deploy/financex-nginx-reload"
+sudo install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+sudo tee "$RENEWAL_HOOK" > /dev/null <<HOOK
+#!/bin/sh
+set -eu
+$NGINX_BIN -t
+$SYSTEMCTL_BIN reload nginx
+HOOK
+sudo chmod 755 "$RENEWAL_HOOK"
+
+sudo tee /etc/systemd/system/financex-certbot-renew.service > /dev/null <<SERVICE
+[Unit]
+Description=Renew FinanceX Let's Encrypt IP certificate
+
+[Service]
+Type=oneshot
+ExecStart=$CERTBOT_BIN renew --quiet
+SERVICE
+sudo tee /etc/systemd/system/financex-certbot-renew.timer > /dev/null <<'TIMER'
+[Unit]
+Description=Twice-daily FinanceX certificate renewal check
+
+[Timer]
+OnCalendar=*-*-* 00,12:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+TIMER
+sudo systemctl daemon-reload
+sudo systemctl enable --now financex-certbot-renew.timer
+
+if ! sudo openssl x509 -checkend 0 -noout -in "$TLS_CERT" > /dev/null 2>&1; then
+    echo "The Let's Encrypt certificate is expired or invalid: $TLS_CERT"
+    exit 1
+fi
+
 sudo nginx -t
 
 # Helper function to start a service if not already running
