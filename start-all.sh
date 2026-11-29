@@ -54,6 +54,29 @@ fi
 
 sudo install -d -m 755 /var/www/financex /etc/nginx/sites-available /etc/nginx/sites-enabled
 sudo rsync -a --delete "$DIR/financeX-ui/dist/" /var/www/financex/
+
+CERTBOT_DOMAIN="3.109.157.0"
+CERTIFICATE_DIR="/etc/letsencrypt/live/$CERTBOT_DOMAIN"
+if [ ! -s "$CERTIFICATE_DIR/fullchain.pem" ] || [ ! -s "$CERTIFICATE_DIR/privkey.pem" ]; then
+    if ! command -v certbot > /dev/null 2>&1; then
+        echo "Missing TLS certificate and Certbot is not installed."
+        echo "Install Certbot and retry: sudo apt install certbot"
+        exit 1
+    fi
+
+    echo "TLS certificate is missing; requesting a certificate for $CERTBOT_DOMAIN..."
+    sudo certbot certonly \
+        --webroot \
+        --webroot-path /var/www/financex \
+        --preferred-challenges http \
+        --preferred-profile shortlived \
+        --cert-name "$CERTBOT_DOMAIN" \
+        --domain "$CERTBOT_DOMAIN" \
+        --non-interactive \
+        --agree-tos \
+        --register-unsafely-without-email
+fi
+
 sudo install -m 644 "$DIR/financeX-ui/nginx.conf" /etc/nginx/sites-available/financex
 sudo ln -sfn /etc/nginx/sites-available/financex /etc/nginx/sites-enabled/financex
 sudo rm -f /etc/nginx/sites-enabled/default
@@ -61,6 +84,14 @@ sudo nginx -t
 
 if command -v certbot > /dev/null 2>&1; then
     sudo certbot renew --quiet --deploy-hook "sudo nginx -t && sudo systemctl reload nginx"
+fi
+
+if command -v systemctl > /dev/null 2>&1; then
+    if systemctl list-unit-files --type=timer --no-legend | grep -q '^certbot.timer'; then
+        sudo systemctl enable --now certbot.timer
+    elif systemctl list-unit-files --type=timer --no-legend | grep -q '^snap.certbot.renew.timer'; then
+        sudo systemctl enable --now snap.certbot.renew.timer
+    fi
 fi
 
 # Helper function to start a service if not already running
