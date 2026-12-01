@@ -55,8 +55,9 @@ fi
 sudo install -d -m 755 /var/www/financex /etc/nginx/sites-available /etc/nginx/sites-enabled
 sudo rsync -a --delete "$DIR/financeX-ui/dist/" /var/www/financex/
 
-TLS_IP="3.109.157.0"
-TLS_CERT_DIR="/etc/letsencrypt/live/$TLS_IP"
+DOMAIN_NAME="financex.publicvm.com"
+
+TLS_CERT_DIR="/etc/letsencrypt/live/$DOMAIN_NAME"
 TLS_CERT="$TLS_CERT_DIR/fullchain.pem"
 TLS_KEY="$TLS_CERT_DIR/privkey.pem"
 CERTBOT_BIN="$(command -v certbot || true)"
@@ -90,17 +91,18 @@ if [ -z "$CERTBOT_VERSION" ] || dpkg --compare-versions "$CERTBOT_VERSION" lt 5.
 fi
 
 if ! sudo test -s "$TLS_CERT" || ! sudo test -s "$TLS_KEY" || ! sudo openssl x509 -checkend 172800 -noout -in "$TLS_CERT" > /dev/null 2>&1; then
-    echo "Requesting or renewing the short-lived Let's Encrypt certificate for $TLS_IP..."
-    sudo tee /etc/nginx/sites-available/financex-acme > /dev/null <<'NGINX'
+    echo "Requesting or renewing Let's Encrypt certificate for $DOMAIN_NAME..."
+    sudo tee /etc/nginx/sites-available/financex-acme > /dev/null <<NGINX
 server {
     listen 80;
     listen [::]:80;
-    server_name 3.109.157.0;
+
+    server_name $DOMAIN_NAME;
 
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/financex;
         default_type text/plain;
-        try_files $uri =404;
+        try_files \$uri =404;
     }
 
     location / {
@@ -119,14 +121,13 @@ NGINX
     fi
 
     sudo "$CERTBOT_BIN" certonly \
-        --non-interactive \
-        --agree-tos \
-        --register-unsafely-without-email \
-        --webroot \
-        --webroot-path /var/www/financex \
-        --preferred-profile shortlived \
-        --cert-name "$TLS_IP" \
-        --ip-address "$TLS_IP"
+    --non-interactive \
+    --agree-tos \
+    --register-unsafely-without-email \
+    --webroot \
+    --webroot-path /var/www/financex \
+    -d "$DOMAIN_NAME" \
+    --cert-name "$DOMAIN_NAME"
 fi
 
 if ! sudo test -s "$TLS_CERT" || ! sudo test -s "$TLS_KEY"; then
@@ -212,5 +213,5 @@ fi
 echo "========================================================"
 echo " All services launched! Check status with: ./status.sh"
 echo " Stop all services anytime with:         ./stop-all.sh"
-echo " Access frontend at:                     http://localhost/"
+echo " Access frontend at: https://$DOMAIN_NAME"
 echo "========================================================"
