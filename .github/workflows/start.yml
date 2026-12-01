@@ -1,0 +1,34 @@
+name: Start FinanceX
+
+on:
+  workflow_dispatch:
+
+jobs:
+  start:
+    runs-on: [self-hosted, linux]
+
+    env:
+      FINANCEX_DEPLOY_PATH: ${{ vars.FINANCEX_DEPLOY_PATH || '/home/ubuntu/FinanceX' }}
+
+    steps:
+      - name: Validate deployment directory
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          if [[ ! -d "$FINANCEX_DEPLOY_PATH/.git" ]]; then
+            echo "Deployment checkout not found: $FINANCEX_DEPLOY_PATH" >&2
+            exit 1
+          fi
+
+          if [[ ! -f "$FINANCEX_DEPLOY_PATH/start-all.sh" ]]; then
+            echo "Required deployment script not found: $FINANCEX_DEPLOY_PATH/start-all.sh" >&2
+            exit 1
+          fi
+
+      - name: Start FinanceX
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$FINANCEX_DEPLOY_PATH"
+          bash ./start-all.sh
