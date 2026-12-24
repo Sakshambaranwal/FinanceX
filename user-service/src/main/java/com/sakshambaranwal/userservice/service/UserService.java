@@ -116,7 +116,8 @@ public class UserService {
             throw new IllegalArgumentException("Phone number must contain at least 7 digits.");
         }
 
-        for (User u : userRepository.findAll()) {
+        String suffix = digits.length() >= 7 ? digits.substring(digits.length() - 7) : digits;
+        for (User u : userRepository.findPhoneCandidates(normalized, suffix)) {
             if (currentUserId != null && u.getId().equals(currentUserId)) {
                 continue;
             }
@@ -157,12 +158,11 @@ public class UserService {
         }
 
         user.setUsername(user.getUsername().trim());
-        if (user.getRole() == null) {
-            user.setRole(Role.USER);
-        }
-        if (user.getPremium() == null) {
-            user.setPremium(false);
-        }
+        user.setRole(Role.USER);
+        user.setPremium(false);
+        user.setEmailVerified(false);
+        user.setPhoneVerified(false);
+        user.setAuthProvider("LOCAL");
 
         if (user.getCurrency() == null || user.getCurrency().trim().isEmpty()) {
             user.setCurrency(defaultCurrency != null ? defaultCurrency.trim().toUpperCase() : "INR");
@@ -381,27 +381,28 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public Optional<User> lookupUser(String query) {
-        if (query == null || query.trim().isEmpty()) {
+        if (query == null || query.trim().length() < 3) {
             return Optional.empty();
         }
         String cleanQuery = query.trim();
 
-        // 1. Search by exact email
-        Optional<User> byEmail = userRepository.findByEmail(cleanQuery);
+        // 1. Search by case-insensitive email
+        Optional<User> byEmail = userRepository.findByEmailIgnoreCase(cleanQuery);
         if (byEmail.isPresent()) return byEmail;
 
-        // 2. Search by exact phone
+        // 2. Search by exact phone or normalized phone
         Optional<User> byPhone = userRepository.findByPhone(cleanQuery);
         if (byPhone.isPresent()) return byPhone;
 
-        // 3. Search by normalized phone digits (e.g. +91 9876543210 vs 9876543210)
-        String digitsOnly = cleanQuery.replaceAll("[^0-9]", "");
+        String digitsOnly = extractPhoneDigits(cleanQuery);
         if (digitsOnly.length() >= 7) {
-            for (User u : userRepository.findAll()) {
+            String normalizedQuery = normalizePhoneNumber(cleanQuery);
+            String suffix = digitsOnly.substring(digitsOnly.length() - 7);
+            for (User u : userRepository.findPhoneCandidates(normalizedQuery != null ? normalizedQuery : cleanQuery, suffix)) {
                 if (u.getPhone() != null) {
-                    String uDigits = u.getPhone().replaceAll("[^0-9]", "");
-                    if (uDigits.equals(digitsOnly) || 
-                       (digitsOnly.length() >= 10 && uDigits.endsWith(digitsOnly)) || 
+                    String uDigits = extractPhoneDigits(u.getPhone());
+                    if (uDigits.equals(digitsOnly) ||
+                       (digitsOnly.length() >= 10 && uDigits.endsWith(digitsOnly)) ||
                        (uDigits.length() >= 10 && digitsOnly.endsWith(uDigits))) {
                         return Optional.of(u);
                     }
@@ -409,8 +410,8 @@ public class UserService {
             }
         }
 
-        // 4. Search by username
-        return userRepository.findByUsername(cleanQuery);
+        // 3. Search by case-insensitive username
+        return userRepository.findByUsernameIgnoreCase(cleanQuery);
     }
 
     @Value("${google.client.id}")
@@ -439,17 +440,28 @@ public class UserService {
                 throw new IllegalArgumentException("Email not found in Google account");
             }
 
+            Object emailVerifiedObj = body.get("email_verified");
+            boolean isGoogleEmailVerified = Boolean.TRUE.equals(emailVerifiedObj)
+                    || "true".equalsIgnoreCase(String.valueOf(emailVerifiedObj));
+            if (!isGoogleEmailVerified) {
+                throw new IllegalArgumentException("Google account email is not verified");
+            }
+
+            if (googleClientId == null || googleClientId.isBlank()) {
+                throw new IllegalStateException("Google OAuth Client ID is not configured");
+            }
             String aud = (String) body.get("aud");
-            if (googleClientId != null && !googleClientId.isBlank() && !googleClientId.equals(aud)) {
+            if (aud == null || !googleClientId.equals(aud)) {
                 log.warn("Google token audience mismatch: expected {} but got {}", googleClientId, aud);
+                throw new IllegalArgumentException("Google token audience mismatch");
             }
 
             String name = (String) body.get("name");
             String givenName = (String) body.get("given_name");
             String familyName = (String) body.get("family_name");
 
-            // Check if user already exists with this email
-            Optional<User> existingUserOpt = userRepository.findByEmail(email.trim().toLowerCase());
+            // Check if user already exists with this email (case-insensitive)
+            Optional<User> existingUserOpt = userRepository.findByEmailIgnoreCase(email.trim().toLowerCase());
             User user;
             if (existingUserOpt.isPresent()) {
                 user = existingUserOpt.get();
@@ -486,6 +498,8 @@ public class UserService {
             }
 
             return jwtService.generateToken(user.getUsername());
+        } catch (IllegalArgumentException ex) {
+            throw ex;
         } catch (org.springframework.web.client.HttpClientErrorException ex) {
             throw new IllegalArgumentException("Google token verification failed: " + ex.getStatusText());
         } catch (Exception ex) {

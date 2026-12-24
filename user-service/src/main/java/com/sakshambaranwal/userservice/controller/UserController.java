@@ -6,7 +6,6 @@ import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,7 +16,6 @@ import org.springframework.web.bind.annotation.RestController;
 import com.sakshambaranwal.userservice.entity.User;
 import com.sakshambaranwal.userservice.service.UserService;
 
-@CrossOrigin(origins = "*") 
 @RestController
 public class UserController {
     
@@ -57,10 +55,7 @@ public class UserController {
                 publicProfile.put("found", true);
                 publicProfile.put("username", u.getUsername());
                 publicProfile.put("name", fullName);
-                publicProfile.put("email", u.getEmail());
-                publicProfile.put("phone", u.getPhone());
                 publicProfile.put("upiId", u.getUpiId());
-                publicProfile.put("currency", u.getCurrency());
                 return ResponseEntity.ok(publicProfile);
             } else {
                 return ResponseEntity.ok(Map.of("found", false));

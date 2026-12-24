@@ -154,9 +154,8 @@ public class P2PService {
         if (transaction.getDate() == null || transaction.getDate().trim().isEmpty()) {
             transaction.setDate(LocalDate.now().toString());
         }
-        if (transaction.getSyncPairId() == null || transaction.getSyncPairId().isBlank()) {
-            transaction.setSyncPairId(UUID.randomUUID().toString());
-        }
+        // Always generate syncPairId server-side to prevent cross-user syncPairId tampering
+        transaction.setSyncPairId(UUID.randomUUID().toString());
         transaction.setCreatedAt(LocalDateTime.now());
 
         // Update contact updatedAt
@@ -254,6 +253,10 @@ public class P2PService {
 
     public List<P2PTransaction> getTransactionsForContact(String contactId) {
         return transactionRepository.findAllByContactIdOrderByDateAscCreatedAtAsc(contactId);
+    }
+
+    public Optional<P2PTransaction> getTransaction(String id) {
+        return transactionRepository.findById(id);
     }
 
     @Transactional

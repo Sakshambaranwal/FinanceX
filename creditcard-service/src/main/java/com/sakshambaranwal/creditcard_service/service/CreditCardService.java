@@ -212,6 +212,10 @@ public class CreditCardService {
         return spendRepository.findByUsernameOrderByDateDesc(username);
     }
 
+    public Optional<CreditCardSpend> getSpend(String spendId) {
+        return spendRepository.findById(spendId);
+    }
+
     public boolean deleteSpend(String spendId) {
         if (spendRepository.existsById(spendId)) {
             spendRepository.deleteById(spendId);

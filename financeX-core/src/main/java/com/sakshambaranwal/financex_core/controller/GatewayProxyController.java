@@ -50,6 +50,12 @@ public class GatewayProxyController {
     @Value("${services.creditcard.url:http://localhost:8086}")
     private String creditCardServiceUrl;
 
+    @Value("${app.cookie.secure:true}")
+    private boolean cookieSecure;
+
+    @Value("${app.cookie.max-age-seconds:36000}")
+    private long cookieMaxAgeSeconds;
+
     // JWT cookie name used by both this controller and JwtAuthFilter
     public static final String JWT_COOKIE_NAME = "financeX_jwt";
 
@@ -128,37 +134,41 @@ public class GatewayProxyController {
                 }
             });
 
+            byte[] finalBody = response.getBody();
+
             // --- HttpOnly Cookie: Set on successful login, register, or google auth ---
             if ((path.equals("/login") || path.equals("/register") || path.startsWith("/auth")) && response.getStatusCode().is2xxSuccessful()) {
-                byte[] responseBody = response.getBody();
-                if (responseBody != null && responseBody.length > 0) {
-                    String jwt = new String(responseBody, StandardCharsets.UTF_8).trim();
+                if (finalBody != null && finalBody.length > 0) {
+                    String jwt = new String(finalBody, StandardCharsets.UTF_8).trim();
                     ResponseCookie jwtCookie = ResponseCookie.from(JWT_COOKIE_NAME, jwt)
                             .httpOnly(true)
-                            .secure(false)        // set to true when serving over HTTPS in production
+                            .secure(cookieSecure)
                             .path("/")
-                            .maxAge(7 * 24 * 60 * 60) // 7 days
+                            .maxAge(cookieMaxAgeSeconds)
                             .sameSite("Lax")
                             .build();
                     responseHeaders.set(HttpHeaders.SET_COOKIE, jwtCookie.toString());
+                    responseHeaders.setContentType(MediaType.APPLICATION_JSON);
+                    finalBody = "{\"authenticated\":true}".getBytes(StandardCharsets.UTF_8);
                     log.info("HttpOnly JWT cookie set for authenticated user on {}", path);
                 }
             }
 
-            // --- HttpOnly Cookie: Clear on logout ---
-            if (path.startsWith("/user/logout") || path.equals("/user/logout")) {
+            // --- HttpOnly Cookie: Clear on logout or account deletion ---
+            if (path.startsWith("/user/logout") || path.equals("/user/logout")
+                    || ("DELETE".equalsIgnoreCase(request.getMethod()) && path.equals("/user") && response.getStatusCode().is2xxSuccessful())) {
                 ResponseCookie clearCookie = ResponseCookie.from(JWT_COOKIE_NAME, "")
                         .httpOnly(true)
-                        .secure(false)
+                        .secure(cookieSecure)
                         .path("/")
                         .maxAge(0)
                         .sameSite("Lax")
                         .build();
                 responseHeaders.set(HttpHeaders.SET_COOKIE, clearCookie.toString());
-                log.info("JWT cookie cleared on logout.");
+                log.info("JWT cookie cleared on {}.", path);
             }
 
-            return new ResponseEntity<>(response.getBody(), responseHeaders, response.getStatusCode());
+            return new ResponseEntity<>(finalBody, responseHeaders, response.getStatusCode());
         } catch (ResourceAccessException ex) {
             log.error("Downstream service at {} is unreachable: {}", targetBaseUrl, ex.getMessage());
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
@@ -204,7 +214,8 @@ public class GatewayProxyController {
         if (headerNames != null) {
             while (headerNames.hasMoreElements()) {
                 String headerName = headerNames.nextElement();
-                if (!HOP_BY_HOP_HEADERS.contains(headerName.toLowerCase())) {
+                String lowerName = headerName.toLowerCase();
+                if (!HOP_BY_HOP_HEADERS.contains(lowerName) && !"x-authenticated-user".equals(lowerName)) {
                     List<String> values = Collections.list(request.getHeaders(headerName));
                     headers.put(headerName, values);
                 }

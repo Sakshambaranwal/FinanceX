@@ -3,18 +3,18 @@ package com.sakshambaranwal.userservice.controller;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.sakshambaranwal.userservice.dto.RegisterRequest;
+import com.sakshambaranwal.userservice.entity.Role;
 import com.sakshambaranwal.userservice.entity.User;
 import com.sakshambaranwal.userservice.service.UserService;
 
 
-@CrossOrigin(origins = "*") 
 @RestController
 public class PublicController {
 
@@ -22,8 +22,24 @@ public class PublicController {
     UserService userService;
     
     @PostMapping("/register")
-    public ResponseEntity<Object> register(@RequestBody User user) {
+    public ResponseEntity<Object> register(@RequestBody RegisterRequest request) {
         try {
+            User user = new User();
+            user.setUsername(request.getUsername());
+            user.setPassword(request.getPassword());
+            user.setEmail(request.getEmail());
+            user.setPhone(request.getPhone());
+            user.setFirstname(request.getFirstname());
+            user.setLastname(request.getLastname());
+            user.setCurrency(request.getCurrency());
+            user.setAddresses(request.getAddresses());
+            // Enforce default non-privileged state regardless of payload
+            user.setRole(Role.USER);
+            user.setPremium(false);
+            user.setEmailVerified(false);
+            user.setPhoneVerified(false);
+            user.setAuthProvider("LOCAL");
+
             String jwt = userService.addUser(user);
             return new ResponseEntity<>(jwt, HttpStatus.CREATED);
         } catch (IllegalArgumentException e) {
